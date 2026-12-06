@@ -213,6 +213,20 @@ class TestClientConfig(unittest.TestCase):
         self.assertEqual(status, 202)
         self.assertEqual(client.reported_camera_names(body), {"020000000001": "Driveway"})
 
+    def test_integration_boundary_errors_are_distinct(self):
+        with self.assertRaises(client.UnknownIntegration) as ctx:
+            client._raise_for_status(422, b'{"error":{"code":"unknown_integration"}}')
+        self.assertEqual(ctx.exception.code, "unknown_integration")
+
+        with self.assertRaises(client.IntegrationUnavailable) as ctx:
+            client._raise_for_status(503, b'{"error":{"code":"integration_not_loaded"}}',
+                                     {"Retry-After": "60"})
+        self.assertEqual(ctx.exception.retry_after, 60)
+
+        with self.assertRaises(client.Invalid) as ctx:
+            client._raise_for_status(409, b'{"error":{"code":"kind_mismatch"}}')
+        self.assertEqual(ctx.exception.code, "kind_mismatch")
+
 
 class TestSettings(unittest.TestCase):
     def setUp(self):
@@ -709,6 +723,34 @@ class TestReporterLoop(unittest.TestCase):
         status = settings.read_status(self.d)
         self.assertTrue(status["outage_active"])
         self.assertEqual(status["outage_failures"], 1)
+
+    def test_integration_unavailable_uses_retry_after(self):
+        settings.save(self.d, endpoint="http://127.0.0.1/api/v1/report", report_key="diyo_r",
+                      allow_env=False)
+        with mock.patch.object(self.reporter, "_host_metrics", return_value={}), \
+                mock.patch.object(self.reporter.client, "post_report",
+                                  side_effect=client.IntegrationUnavailable(
+                                      "not loaded", 503, 90, code="integration_not_loaded")):
+            wait = self.reporter._report_cycle(
+                self.d, {"id": "x"}, "", 0, self.reporter._LoopState())
+        self.assertEqual(wait, 90)
+        status = settings.read_status(self.d)
+        self.assertEqual(status["last_status"], 503)
+        self.assertEqual(status["last_error"], "integration_not_loaded")
+
+    def test_unknown_integration_waits_an_hour(self):
+        settings.save(self.d, endpoint="http://127.0.0.1/api/v1/report", report_key="diyo_r",
+                      allow_env=False)
+        with mock.patch.object(self.reporter, "_host_metrics", return_value={}), \
+                mock.patch.object(self.reporter.client, "post_report",
+                                  side_effect=client.UnknownIntegration(
+                                      "unknown", 422, code="unknown_integration")):
+            wait = self.reporter._report_cycle(
+                self.d, {"id": "x"}, "", 0, self.reporter._LoopState())
+        self.assertEqual(wait, 3600)
+        status = settings.read_status(self.d)
+        self.assertEqual(status["last_status"], 422)
+        self.assertEqual(status["last_error"], "unknown_integration")
 
 
 if __name__ == "__main__":

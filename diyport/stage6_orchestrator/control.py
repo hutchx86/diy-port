@@ -367,6 +367,15 @@ def run_loop(load_config, runner, stop, interval=5,
         except client.RateLimited as e:
             stop.wait(e.retry_after or interval)
             continue
+        except client.IntegrationUnavailable as e:
+            wait = e.retry_after or 300
+            log.warning("control: integration not loaded; retrying in %ss", wait)
+            stop.wait(wait)
+            continue
+        except client.UnknownIntegration:
+            log.warning("control: integration is not installed; retrying in 3600s")
+            stop.wait(3600)
+            continue
         except client.OrchestratorError as e:
             log.warning("control: poll: %s", e)
             stop.wait(_jitter(backoff))

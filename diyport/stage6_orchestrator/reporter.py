@@ -181,11 +181,23 @@ def _report_cycle(state_dir, identity, console_host, started_epoch, loop):
     except client.RateLimited as e:
         settings.write_status(state_dir, **fields, last_status=429, last_error="rate limited")
         return e.retry_after or settings_cfg["interval"]
+    except client.IntegrationUnavailable as e:
+        wait = e.retry_after or 300
+        log.warning("report: integration not loaded; retrying in %ss", wait)
+        settings.write_status(state_dir, **fields, last_status=503,
+                              last_error="integration_not_loaded")
+        return wait
+    except client.UnknownIntegration:
+        log.warning("report: integration is not installed on the orchestrator; retrying in 3600s")
+        settings.write_status(state_dir, **fields, last_status=422,
+                              last_error="unknown_integration")
+        return 3600
     except client.Invalid as e:
+        wait = 300 if e.code == "kind_mismatch" else settings_cfg["interval"]
         log.warning("report: rejected: %s", e)
         settings.write_status(state_dir, **fields, last_status=e.status or 400,
                               last_error=str(e))
-        return settings_cfg["interval"]
+        return wait
     except Exception as e:  # noqa: BLE001 - network/TLS errors
         log.warning("report: post failed: %s", e)
         settings.write_status(state_dir, **fields, **_outage_failure_fields(status, e),
