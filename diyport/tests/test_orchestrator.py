@@ -753,6 +753,23 @@ class TestReporterLoop(unittest.TestCase):
         self.assertEqual(status["last_status"], 422)
         self.assertEqual(status["last_error"], "unknown_integration")
 
+    def test_control_poll_uses_a_long_wait(self):
+        import control
+        stop = mock.MagicMock()
+        stop.is_set.side_effect = [False, True]
+        seen = {}
+
+        def get(url, key, **kwargs):
+            seen["url"] = url
+            seen["timeout"] = kwargs.get("timeout")
+            return None
+
+        cfg = {"commands_url": "https://o/api/v1/commands", "control_key": "diyo_c"}
+        with mock.patch.object(control.client, "get_command", side_effect=get):
+            control.run_loop(lambda: (cfg, ""), None, stop, interval=5)
+        self.assertIn("wait=25s", seen["url"])
+        self.assertGreaterEqual(seen["timeout"], 30)
+
     def test_recovery_sends_buffered_samples_once(self):
         settings.save(self.d, endpoint="http://127.0.0.1/api/v1/report", report_key="diyo_r",
                       allow_env=False)
