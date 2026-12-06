@@ -32,6 +32,7 @@ CAPABILITIES = [
     "instance.create", "instance.restart", "instance.rename",
     "instance.destroy", "instance.list", "settings.set_interval",
     "settings.get", "settings.set", "settings.restart",
+    "orchestrator.retry",
 ]
 
 OUTCOMES_FILE = "orchestrator-commands.json"
@@ -121,8 +122,11 @@ def _interval_seconds(params):
 class Runner:
     """Dispatch one command, recording its outcome for redelivery."""
 
-    def __init__(self, state_dir):
+    def __init__(self, state_dir, wake=None):
         self.state_dir = state_dir
+        # wake cuts the reporter's backoff short when the orchestrator asks
+        # for an immediate retry. None keeps the loop on its normal cadence.
+        self.wake = wake
         self.outcomes = self._load_outcomes()
 
     def _outcomes_path(self):
@@ -197,6 +201,12 @@ class Runner:
         params = command.get("params") or {}
         if not isinstance(params, dict):
             return _failed("invalid params")
+
+        if action == "orchestrator.retry":
+            if self.wake is not None:
+                self.wake.set()
+            return "succeeded", {"retry": True}, "", None
+
         name = str(params.get("name") or "").strip()
 
         if action == "instance.list":
@@ -368,13 +378,16 @@ def run_loop(load_config, runner, stop, interval=5,
             stop.wait(e.retry_after or interval)
             continue
         except client.IntegrationUnavailable as e:
-            wait = e.retry_after or 300
+            # The control poll is the only channel the orchestrator has to wake
+            # this agent, so its backoff stays short even when the reporter
+            # is waiting out a long one.
+            wait = e.retry_after or 60
             log.warning("control: integration not loaded; retrying in %ss", wait)
             stop.wait(wait)
             continue
         except client.UnknownIntegration:
-            log.warning("control: integration is not installed; retrying in 3600s")
-            stop.wait(3600)
+            log.warning("control: integration is not installed; retrying in 60s")
+            stop.wait(60)
             continue
         except client.OrchestratorError as e:
             log.warning("control: poll: %s", e)

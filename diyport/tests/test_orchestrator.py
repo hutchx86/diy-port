@@ -7,6 +7,7 @@ import os
 import sys
 import tempfile
 import threading
+import time
 import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from datetime import datetime, timedelta, timezone
@@ -755,3 +756,87 @@ class TestReporterLoop(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestRetryAction(unittest.TestCase):
+    """The orchestrator.retry command cuts the reporter's backoff short."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.d = self.tmp.name
+
+    def test_retry_command_wakes_the_reporter(self):
+        wake = threading.Event()
+        runner = control.Runner(self.d, wake)
+        status, result, error, _ = runner.dispatch(
+            {"action": "orchestrator.retry", "params": {}})
+        self.assertEqual(status, "succeeded")
+        self.assertEqual(result, {"retry": True})
+        self.assertEqual(error, "")
+        self.assertTrue(wake.is_set())
+
+    def test_retry_without_wake_keeps_working(self):
+        runner = control.Runner(self.d)
+        status, _, _, _ = runner.dispatch(
+            {"action": "orchestrator.retry", "params": {}})
+        self.assertEqual(status, "succeeded")
+
+    def test_control_unknown_integration_backs_off_one_minute(self):
+        stop = threading.Event()
+        waits = []
+
+        def fake_wait(seconds):
+            waits.append(seconds)
+            stop.set()
+            return None
+
+        cfg = {"commands_url": "http://127.0.0.1/api/v1/commands",
+               "control_key": "diyo_c", "ca": None}
+        with mock.patch.object(control.client, "get_command",
+                               side_effect=control.client.UnknownIntegration(
+                                   "unknown", 422, code="unknown_integration")), \
+                mock.patch.object(stop, "wait", side_effect=fake_wait):
+            control.run_loop(lambda: (cfg, None), control.Runner(self.d), stop)
+        self.assertEqual(waits, [60])
+
+    def test_control_unloaded_integration_honours_retry_after(self):
+        stop = threading.Event()
+        waits = []
+
+        def fake_wait(seconds):
+            waits.append(seconds)
+            stop.set()
+            return None
+
+        cfg = {"commands_url": "http://127.0.0.1/api/v1/commands",
+               "control_key": "diyo_c", "ca": None}
+        for retry_after, want in ((90, 90), (None, 60)):
+            waits.clear()
+            stop.clear()
+            with self.subTest(retry_after=retry_after), \
+                    mock.patch.object(control.client, "get_command",
+                                      side_effect=control.client.IntegrationUnavailable(
+                                          "not loaded", 503, retry_after,
+                                          code="integration_not_loaded")), \
+                    mock.patch.object(stop, "wait", side_effect=fake_wait):
+                control.run_loop(lambda: (cfg, None), control.Runner(self.d), stop)
+            self.assertEqual(waits, [want])
+
+    def test_wait_or_wake_returns_early_and_clears(self):
+        import reporter
+        stop = threading.Event()
+        wake = threading.Event()
+        wake.set()
+        started = time.monotonic()
+        self.assertTrue(reporter._wait_or_wake(stop, wake, 3600))
+        self.assertLess(time.monotonic() - started, 1.0)
+        self.assertFalse(wake.is_set())
+
+    def test_wait_or_wake_stops_on_stop(self):
+        import reporter
+        stop = threading.Event()
+        stop.set()
+        self.assertFalse(reporter._wait_or_wake(stop, None, 5))
+        wake = threading.Event()
+        self.assertFalse(reporter._wait_or_wake(stop, wake, 5))

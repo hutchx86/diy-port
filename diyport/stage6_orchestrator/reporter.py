@@ -138,6 +138,22 @@ class _LoopState:
         self.last_error = None
 
 
+def _wait_or_wake(stop, wake, seconds):
+    """Sleep for seconds, but return early when the orchestrator asks for a
+    retry. Returns False when the loop should stop."""
+    if wake is None:
+        return not stop.wait(seconds)
+    deadline = time.monotonic() + seconds
+    while not stop.is_set():
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return True
+        if wake.wait(min(remaining, 1.0)):
+            wake.clear()
+            return True
+    return False
+
+
 def _report_cycle(state_dir, identity, console_host, started_epoch, loop):
     """One load/build/post round. Returns the seconds to wait before the next one.
 
@@ -216,7 +232,7 @@ def _report_cycle(state_dir, identity, console_host, started_epoch, loop):
     return settings_cfg["interval"]
 
 
-def report_loop(state_dir, identity, console_host, started_epoch, stop):
+def report_loop(state_dir, identity, console_host, started_epoch, stop, wake=None):
     loop = _LoopState()
     try:
         if settings.read_status(state_dir).get("outage_active"):
@@ -229,7 +245,8 @@ def report_loop(state_dir, identity, console_host, started_epoch, stop):
         except Exception:  # noqa: BLE001 - one bad cycle must not end reporting
             log.exception("report: cycle failed")
             wait = 30
-        stop.wait(wait)
+        if not _wait_or_wake(stop, wake, wait):
+            return
 
 
 def main():
@@ -249,6 +266,9 @@ def main():
     console_host = config.console_host(state_dir, cfg)
     started_epoch = time.time()
     stop = threading.Event()
+    # The control loop sets this when the orchestrator queues an
+    # orchestrator.retry command; the reporter then skips its backoff.
+    wake = threading.Event()
 
     def _stop(*_):
         stop.set()
@@ -267,10 +287,10 @@ def main():
 
     threads = [
         threading.Thread(target=report_loop,
-                         args=(state_dir, identity, console_host, started_epoch, stop),
+                         args=(state_dir, identity, console_host, started_epoch, stop, wake),
                          name="orchestrator-report", daemon=True),
         threading.Thread(target=control.run_loop,
-                         args=(lambda: settings.load(state_dir), control.Runner(state_dir), stop),
+                         args=(lambda: settings.load(state_dir), control.Runner(state_dir, wake), stop),
                          name="orchestrator-control", daemon=True),
     ]
     for thread in threads:
