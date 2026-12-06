@@ -347,6 +347,16 @@ class TestActions(unittest.TestCase):
         self.assertEqual(posts[0][1], "failed")
         self.assertIn("model must be", posts[0][3])
 
+    def test_model_switch_refused_with_camera(self):
+        runner = self.runner()
+        posts = []
+        with mock.patch.object(control, "_camera_count", return_value=1):
+            runner.handle({"id": "c3m", "action": "instance.model",
+                           "params": {"name": "main", "model": "AI Port X"}},
+                          lambda *p: posts.append(p))
+        self.assertEqual(posts[0][1], "failed")
+        self.assertIn("camera is paired", posts[0][3])
+
     def test_model_switch_writes_identity_and_never_the_name(self):
         runner = self.runner()
         order = []
@@ -359,7 +369,8 @@ class TestActions(unittest.TestCase):
         def restart(_dir, instance=None):
             order.append(("restart", instance))
 
-        with mock.patch.object(control.targets, "detect",
+        with mock.patch.object(control, "_camera_count", return_value=0), \
+                mock.patch.object(control.targets, "detect",
                                return_value={"env_file": self.d + "/diyport.env", "env_writable": True,
                                              "note": ""}), \
                 mock.patch.object(control.envfile, "write_identity", side_effect=write), \

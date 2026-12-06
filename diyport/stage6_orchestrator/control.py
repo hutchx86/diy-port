@@ -339,6 +339,11 @@ class Runner:
             profile = MODEL_PROFILES.get(model)
             if not profile:
                 return _failed("model must be AI Port or AI Port X")
+            cameras = _camera_count(self.state_dir)
+            if cameras is None:
+                return _failed("precondition_failed: camera state unavailable")
+            if cameras:
+                return _failed("precondition_failed: a camera is paired")
             try:
                 target = targets.detect(self.state_dir, instance=current,
                                         unit="" if current == "default" else None)

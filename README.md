@@ -715,7 +715,8 @@ omitted. The control loop implements `instance.create`, `instance.restart`,
 a command redelivered after the restart it caused is answered, not repeated. Restart, model and
 destroy only act on the instance that owns the key. The model switch writes the
 identity overrides (sysid/platform/firmware) for AI Port or AI Port X and
-restarts the instance; the device name is managed by Protect. Create returns a
+restarts the instance; it is refused while any camera is paired because the
+models have different capacity. The device name is managed by Protect. Create returns a
 warning that the new instance needs its own orchestrator project and key. The
 current instance's restart/model/destroy result is posted before the action that
 restarts or tears down this process.
