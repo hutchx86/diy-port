@@ -9,6 +9,7 @@ import shutil
 import sys
 import tempfile
 import threading
+import time
 import unittest
 from http.server import ThreadingHTTPServer
 from unittest import mock
@@ -480,3 +481,61 @@ class TestConsoleHTTP(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestRetryRoute(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.d = self.tmp.name
+        self.default = os.path.join(self.tmp.name, "default-state")
+
+    def test_post_retry_creates_the_flag_file(self):
+        with mock.patch.object(sysinfo_server, "list_instances", return_value=[
+                {"name": "main", "state_dir": self.d, "mode": "macvlan"}]), \
+                mock.patch.object(sysinfo_server.config, "default_state_dir",
+                                  return_value=self.default):
+            server = ThreadingHTTPServer(("127.0.0.1", 0), sysinfo_server.Handler)
+            threading.Thread(target=server.serve_forever, daemon=True).start()
+            self.addCleanup(server.shutdown)
+            self.addCleanup(server.server_close)
+            url = (f"http://127.0.0.1:{server.server_address[1]}"
+                   "/api/orchestrator/main/retry")
+            req = request.Request(url, data=b"{}", method="POST", headers={
+                "Content-Type": "application/json",
+                "X-CSRF-Token": sysinfo_server._new_token(),
+            })
+            with request.urlopen(req, timeout=5) as resp:
+                body = json.loads(resp.read())
+                self.assertEqual(resp.status, 200)
+            self.assertEqual(body, {"ok": True})
+            self.assertTrue(os.path.exists(orch_settings.retry_path(self.d)))
+
+    def test_reporter_consumes_the_flag_file(self):
+        import reporter
+        orch_settings.request_retry(self.d)
+        stop = threading.Event()
+        wake = threading.Event()
+        started = time.monotonic()
+        self.assertTrue(reporter._wait_or_wake(stop, wake, 3600, self.d))
+        self.assertLess(time.monotonic() - started, 1.5)
+        self.assertFalse(os.path.exists(orch_settings.retry_path(self.d)))
+
+    def test_report_loop_runs_a_cycle_before_its_first_wait(self):
+        import reporter
+        order = []
+        stop = threading.Event()
+
+        def fake_cycle(*a, **k):
+            order.append("cycle")
+            stop.set()
+            return 1
+
+        def fake_wait(stop, wake, seconds, state_dir=None):
+            order.append("wait")
+            return False
+
+        with mock.patch.object(reporter, "_report_cycle", side_effect=fake_cycle), \
+                mock.patch.object(reporter, "_wait_or_wake", side_effect=fake_wait):
+            reporter.report_loop(self.d, {}, "", 0, stop)
+        self.assertEqual(order[0], "cycle")

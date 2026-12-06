@@ -17,6 +17,7 @@ import client
 SCHEMA = "diy.port.orchestrator/v1"
 SETTINGS_FILE = "orchestrator.json"
 STATUS_FILE = "orchestrator-status.json"
+RETRY_FILE = "orchestrator-retry"
 DEFAULT_INTERVAL = 30
 
 
@@ -26,6 +27,18 @@ def settings_path(state_dir):
 
 def status_path(state_dir):
     return os.path.join(state_dir, STATUS_FILE)
+
+
+def retry_path(state_dir):
+    return os.path.join(state_dir, RETRY_FILE)
+
+
+def request_retry(state_dir):
+    """Ask a running reporter to post immediately. The reporter consumes this
+    file within a second; it holds no secret and a stale one only causes a
+    single early report."""
+    with open(retry_path(state_dir), "w"):
+        pass
 
 
 def _origin(url):

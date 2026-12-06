@@ -138,20 +138,37 @@ class _LoopState:
         self.last_error = None
 
 
-def _wait_or_wake(stop, wake, seconds):
-    """Sleep for seconds, but return early when the orchestrator asks for a
-    retry. Returns False when the loop should stop."""
-    if wake is None:
-        return not stop.wait(seconds)
+def _wait_or_wake(stop, wake, seconds, state_dir=None):
+    """Sleep for seconds, but return early when the orchestrator's retry
+    command or the local web UI's retry request arrives. Returns False when
+    the loop should stop."""
     deadline = time.monotonic() + seconds
     while not stop.is_set():
         remaining = deadline - time.monotonic()
         if remaining <= 0:
             return True
-        if wake.wait(min(remaining, 1.0)):
-            wake.clear()
-            return True
+        tick = min(remaining, 1.0)
+        if wake is not None:
+            if wake.wait(tick):
+                wake.clear()
+                return not stop.is_set()
+        else:
+            stop.wait(tick)
+        if state_dir is not None and _retry_requested(state_dir):
+            return not stop.is_set()
     return False
+
+
+def _retry_requested(state_dir):
+    """Consume the local web UI's retry request, if one is pending."""
+    try:
+        os.unlink(settings.retry_path(state_dir))
+    except FileNotFoundError:
+        return False
+    except OSError as e:
+        log.warning("report: cannot consume the retry request: %s", e)
+        return True
+    return True
 
 
 def _report_cycle(state_dir, identity, console_host, started_epoch, loop):
@@ -245,7 +262,7 @@ def report_loop(state_dir, identity, console_host, started_epoch, stop, wake=Non
         except Exception:  # noqa: BLE001 - one bad cycle must not end reporting
             log.exception("report: cycle failed")
             wait = 30
-        if not _wait_or_wake(stop, wake, wait):
+        if not _wait_or_wake(stop, wake, wait, state_dir):
             return
 
 
