@@ -91,6 +91,7 @@ def _identity(cfg, args, state_dir):
         "name": name,
         "address": address,
         "version": config.effective_fw_version(cfg["fw_version"], state_dir),
+        "model": cfg.get("platform") or payload.MODEL,
     }
 
 

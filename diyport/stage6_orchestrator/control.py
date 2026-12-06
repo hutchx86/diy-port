@@ -29,11 +29,30 @@ import targets
 log = logging.getLogger("orchestrator")
 
 CAPABILITIES = [
-    "instance.create", "instance.restart", "instance.rename",
+    "instance.create", "instance.restart", "instance.model",
     "instance.destroy", "instance.list", "settings.set_interval",
     "settings.get", "settings.set", "settings.restart",
     "orchestrator.retry",
 ]
+
+# The two catalogue identities Protect recognizes. The name is never part of
+# this: Protect owns the device name and pushes renames through ChangeDeviceSettings.
+MODEL_PROFILES = {
+    "AI Port": {
+        "sysid": "0xa5f1",
+        "platform": "UVC AI Port",
+        "discovery_platform": "UP-AI-Port",
+        "fw_version": "5.1.12.67",
+        "discovery_fw_version": "aiport4G.mt8390.v5.1.12.67.emu.260904.0000",
+    },
+    "AI Port X": {
+        "sysid": "0xa5f5",
+        "platform": "UP AI PORT X",
+        "discovery_platform": "UP-AI-Port",
+        "fw_version": "5.4.1",
+        "discovery_fw_version": "aiportX.qcs8550.v5.4.1.emu.261103.0000",
+    },
+}
 
 OUTCOMES_FILE = "orchestrator-commands.json"
 OUTCOMES_KEEP = 64
@@ -315,22 +334,34 @@ class Runner:
             return "succeeded", {"name": name, "restarted": True}, "", (
                 lambda: instance_manager.refresh_instance(name))
 
-        if action == "instance.rename":
-            new_name = str(params.get("new_name") or "").strip()
-            if not new_name or len(new_name) > 64 or any(ord(c) < 32 for c in new_name):
-                return _failed("new_name must be 1 to 64 printable characters")
-            cameras = _camera_count(self.state_dir)
-            if cameras is None:
-                return _failed("precondition_failed: camera state unavailable")
-            if cameras:
-                return _failed("precondition_failed: a camera is paired")
+        if action == "instance.model":
+            model = str(params.get("model") or "").strip()
+            profile = MODEL_PROFILES.get(model)
+            if not profile:
+                return _failed("model must be AI Port or AI Port X")
             try:
-                config.set_device_name(self.state_dir, new_name)
-            except OSError as e:
-                return _failed(f"cannot write the device name: {e}")
+                target = targets.detect(self.state_dir, instance=current,
+                                        unit="" if current == "default" else None)
+            except Exception as e:  # noqa: BLE001
+                return _failed(f"settings target unavailable: {e}")
+            if not target["env_writable"]:
+                return _failed(target["note"])
+            try:
+                changed, backup = envfile.write_identity(target["env_file"], {
+                    "AIPORT_SYSID": profile["sysid"],
+                    "AIPORT_PLATFORM": profile["platform"],
+                    "AIPORT_DISCOVERY_PLATFORM": profile["discovery_platform"],
+                    "AIPORT_FW_VERSION": profile["fw_version"],
+                    "AIPORT_DISCOVERY_FW_VERSION": profile["discovery_fw_version"],
+                })
+                config.pin_fw_version(self.state_dir, profile["fw_version"])
+            except (envfile.EnvError, OSError) as e:
+                return _failed(f"cannot write the model identity: {e}")
             return "succeeded", {
-                "name": name, "new_name": new_name, "renamed": True,
-            }, "", (lambda: instance_manager.refresh_instance(name))
+                "name": name, "model": model, "sysid": profile["sysid"],
+                "platform": profile["platform"], "changed": changed,
+                "backup": backup, "restart_requested": True,
+            }, "", (lambda: targets.restart(self.state_dir, instance=current))
 
         if action == "instance.destroy":
             confirm = str(params.get("confirm_name") or "")

@@ -81,6 +81,25 @@ class TestEnvFile(unittest.TestCase):
         self.assertEqual(values["AIPORT_LPR_THRESH"]["value"], "0.7")
         self.assertTrue(values["AIPORT_LPR_THRESH"]["from_env"])
 
+    def test_write_identity_keeps_other_keys(self):
+        with open(self.path, "w") as f:
+            f.write("# keep me\nOTHER=1\nAIPORT_PLATFORM=old\n")
+        changed, backup = envfile.write_identity(self.path, {
+            "AIPORT_SYSID": "0xa5f5",
+            "AIPORT_PLATFORM": "UP AI PORT X",
+        })
+        self.assertEqual(sorted(changed), ["AIPORT_PLATFORM", "AIPORT_SYSID"])
+        self.assertTrue(backup and os.path.exists(backup))
+        with open(self.path) as f:
+            text = f.read()
+        self.assertIn("OTHER=1", text)
+        self.assertIn("AIPORT_SYSID=0xa5f5", text)
+        self.assertIn("AIPORT_PLATFORM=UP AI PORT X", text)
+
+    def test_write_identity_rejects_unknown_keys(self):
+        with self.assertRaises(envfile.EnvError):
+            envfile.write_identity(self.path, {"AIPORT_NAME": "nope"})
+
 
 if __name__ == "__main__":
     unittest.main()

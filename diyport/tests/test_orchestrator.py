@@ -64,6 +64,14 @@ class TestPayload(unittest.TestCase):
             capabilities=control.CAPABILITIES,
             started_epoch=self.now.timestamp() - 60, now=self.now, outage=outage)
 
+    def test_model_follows_identity(self):
+        report = payload.build_report(
+            runtime=None, host=host(),
+            identity={"id": "dev", "name": "AI Port", "model": "UP AI PORT X"},
+            adopted=False, console="", capabilities=[],
+            started_epoch=self.now.timestamp(), now=self.now)
+        self.assertEqual(report["instance"]["model"], "UP AI PORT X")
+
     def test_ok_report(self):
         report = self.build(runtime(self.now))
         self.assertEqual(report["schema"], "diy.info/v1")
@@ -330,28 +338,48 @@ class TestActions(unittest.TestCase):
         self.assertEqual(posts[0][1], "failed")
         self.assertIn("wrong_instance", posts[0][3])
 
-    def test_rename_refused_with_camera(self):
+    def test_model_switch_refuses_unknown_model(self):
         runner = self.runner()
         posts = []
-        with mock.patch.object(control, "_camera_count", return_value=1):
-            runner.handle({"id": "c4", "action": "instance.rename",
-                           "params": {"name": "main", "new_name": "lab"}},
-                          lambda *p: posts.append(p))
+        runner.handle({"id": "c4", "action": "instance.model",
+                       "params": {"name": "main", "model": "AI Port Z"}},
+                      lambda *p: posts.append(p))
         self.assertEqual(posts[0][1], "failed")
-        self.assertIn("camera is paired", posts[0][3])
+        self.assertIn("model must be", posts[0][3])
 
-    def test_rename_posts_before_restart(self):
+    def test_model_switch_writes_identity_and_never_the_name(self):
         runner = self.runner()
         order = []
-        with mock.patch.object(control, "_camera_count", return_value=0), \
+        written = {}
+
+        def write(_path, values):
+            written.update(values)
+            return sorted(values), ""
+
+        def restart(_dir, instance=None):
+            order.append(("restart", instance))
+
+        with mock.patch.object(control.targets, "detect",
+                               return_value={"env_file": self.d + "/diyport.env", "env_writable": True,
+                                             "note": ""}), \
+                mock.patch.object(control.envfile, "write_identity", side_effect=write), \
+                mock.patch.object(control.config, "pin_fw_version",
+                                  side_effect=lambda _dir, version: order.append(("pin", version))), \
+                mock.patch.object(control.targets, "restart", side_effect=restart), \
                 mock.patch.object(control.config, "set_device_name",
-                                  side_effect=lambda *a: order.append(("name", a[1]))), \
-                mock.patch.object(control.instance_manager, "refresh_instance",
-                                  side_effect=lambda name: order.append(("restart", name))):
-            runner.handle({"id": "c5", "action": "instance.rename",
-                           "params": {"name": "main", "new_name": "lab"}},
+                                  side_effect=AssertionError("the device name must not change")):
+            runner.handle({"id": "c5", "action": "instance.model",
+                           "params": {"name": "main", "model": "AI Port X"}},
                           lambda *p: order.append(("post", p[1])))
-        self.assertEqual(order, [("name", "lab"), ("post", "succeeded"), ("restart", "main")])
+
+        self.assertEqual(written["AIPORT_SYSID"], "0xa5f5")
+        self.assertEqual(written["AIPORT_PLATFORM"], "UP AI PORT X")
+        self.assertEqual(written["AIPORT_DISCOVERY_PLATFORM"], "UP-AI-Port")
+        self.assertEqual(written["AIPORT_FW_VERSION"], "5.4.1")
+        self.assertEqual(written["AIPORT_DISCOVERY_FW_VERSION"],
+                         "aiportX.qcs8550.v5.4.1.emu.261103.0000")
+        self.assertEqual(order, [("pin", "5.4.1"), ("post", "succeeded"),
+                                 ("restart", "main")])
 
     def test_destroy_requires_confirm_and_posts_before(self):
         runner = self.runner()

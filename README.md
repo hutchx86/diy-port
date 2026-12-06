@@ -708,15 +708,17 @@ console state, and one entity per camera and stream. `avclient.py` writes
 `runtime.json` in the instance state directory every 5 seconds; a missing or
 older-than-30-second snapshot is treated as stale and its camera data is
 omitted. The control loop implements `instance.create`, `instance.restart`,
-`instance.rename`, `instance.destroy`, `instance.list` and
+`instance.model`, `instance.destroy`, `instance.list` and
 `settings.set_interval` (`{"seconds": 1..86400}`, written to
 `orchestrator.json`). Each command's result is kept in
 `<state-dir>/orchestrator-commands.json` (newest 64) before the action runs, so
-a command redelivered after the restart it caused is answered, not repeated. Restart, rename and
-destroy only act on the instance that owns the key; rename is refused while a
-camera is paired; create returns a warning that the new instance needs its own
-orchestrator project and key. The current instance's restart/rename/destroy
-result is posted before the action that restarts or tears down this process.
+a command redelivered after the restart it caused is answered, not repeated. Restart, model and
+destroy only act on the instance that owns the key. The model switch writes the
+identity overrides (sysid/platform/firmware) for AI Port or AI Port X and
+restarts the instance; the device name is managed by Protect. Create returns a
+warning that the new instance needs its own orchestrator project and key. The
+current instance's restart/model/destroy result is posted before the action that
+restarts or tears down this process.
 
 Camera entities are keyed by MAC. If a report response includes
 `{"camera_names": {"<mac>": "<name>"}}`, the reporter stores the map and the web

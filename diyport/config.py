@@ -72,6 +72,8 @@ ENV_OVERRIDES = {
     "AIPORT_SYSID": "sysid",
     "AIPORT_PLATFORM": "platform",
     "AIPORT_DISCOVERY_PLATFORM": "discovery_platform",
+    "AIPORT_FW_VERSION": "fw_version",
+    "AIPORT_DISCOVERY_FW_VERSION": "discovery_fw_version",
     "AIPORT_IFACE": "iface",
     "AIPORT_PARENT_IFACE": "parent_iface",
     "AIPORT_NETWORK_MODE": "mode",
