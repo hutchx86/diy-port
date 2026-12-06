@@ -753,6 +753,30 @@ class TestReporterLoop(unittest.TestCase):
         self.assertEqual(status["last_status"], 422)
         self.assertEqual(status["last_error"], "unknown_integration")
 
+    def test_recovery_sends_buffered_samples_once(self):
+        settings.save(self.d, endpoint="http://127.0.0.1/api/v1/report", report_key="diyo_r",
+                      allow_env=False)
+        loop = self.reporter._LoopState()
+        sent = []
+
+        def post(_cfg, report):
+            sent.append(json.loads(json.dumps(report)))
+            if len(sent) <= 2:
+                raise OSError("down")
+            return 202, {}
+
+        with mock.patch.object(self.reporter, "_host_metrics",
+                               return_value={"cpu_percent": 12.0}), \
+                mock.patch.object(self.reporter.client, "post_report", side_effect=post):
+            for _ in range(4):
+                self.reporter._report_cycle(self.d, {"id": "x"}, "", 0, loop)
+
+        self.assertNotIn("samples", sent[0])
+        self.assertEqual(len(sent[1]["samples"]), 1)
+        self.assertEqual(len(sent[2]["samples"]), 2)
+        self.assertEqual(sent[2]["samples"][0]["metrics"], {"cpu.percent": 12.0})
+        self.assertNotIn("samples", sent[3])
+
 
 if __name__ == "__main__":
     unittest.main()

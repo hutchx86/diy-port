@@ -136,6 +136,7 @@ class _LoopState:
     def __init__(self):
         self.backoff = 30
         self.last_error = None
+        self.samples = []
 
 
 def _wait_or_wake(stop, wake, seconds, state_dir=None):
@@ -171,6 +172,20 @@ def _retry_requested(state_dir):
     return True
 
 
+def _numeric_sample(report):
+    """Keep only finite numeric readings for the backfill buffer."""
+    metrics = {}
+    for metric in report.get("metrics", []):
+        value = metric.get("value")
+        if isinstance(value, bool):
+            continue
+        if isinstance(value, (int, float)):
+            key = str(metric.get("key") or "")
+            if key:
+                metrics[key] = float(value)
+    return metrics
+
+
 def _report_cycle(state_dir, identity, console_host, started_epoch, loop):
     """One load/build/post round. Returns the seconds to wait before the next one.
 
@@ -204,6 +219,15 @@ def _report_cycle(state_dir, identity, console_host, started_epoch, loop):
         started_epoch=started_epoch,
         outage=_outage_summary(status, attempt),
     )
+    sample = {
+        "collected_at": report["collected_at"],
+        "metrics": _numeric_sample(report),
+    }
+    if sample["metrics"]:
+        loop.samples.append(sample)
+        del loop.samples[:-480]
+        if len(loop.samples) > 1:
+            report["samples"] = list(loop.samples[:-1])
     fields = {"last_attempt": attempt, "target": settings_cfg["endpoint"]}
     try:
         _, response = client.post_report(_post_cfg(settings_cfg), report)
@@ -241,6 +265,7 @@ def _report_cycle(state_dir, identity, console_host, started_epoch, loop):
         return wait
 
     loop.backoff = 30
+    loop.samples.clear()
     fields.update(last_success=_now(), last_status=202, last_error="",
                   camera_names=client.reported_camera_names(response))
     if status.get("outage_active"):
