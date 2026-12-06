@@ -366,9 +366,12 @@ def run_loop(load_config, runner, stop, interval=5,
                                result, error_text, ca_file=cfg.get("ca"),
                                timeout=timeout, urlopen=urlopen)
 
+        poll_url = cfg["commands_url"]
+        poll_url += ("&" if "?" in poll_url else "?") + "wait=25s"
         try:
-            command = client.get_command(cfg["commands_url"], cfg["control_key"],
-                                         ca_file=cfg.get("ca"), timeout=timeout,
+            command = client.get_command(poll_url, cfg["control_key"],
+                                         ca_file=cfg.get("ca"),
+                                         timeout=max(timeout, 30),
                                          urlopen=urlopen)
         except client.Unauthorized:
             log.warning("control: unauthorized; check the control key")
@@ -402,7 +405,7 @@ def run_loop(load_config, runner, stop, interval=5,
 
         backoff = interval
         if command is None:
-            stop.wait(interval)
+            stop.wait(1)
             continue
         try:
             runner.handle(command, post)
