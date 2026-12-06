@@ -355,7 +355,7 @@ class TestActions(unittest.TestCase):
                            "params": {"name": "main", "model": "AI Port X"}},
                           lambda *p: posts.append(p))
         self.assertEqual(posts[0][1], "failed")
-        self.assertIn("camera is paired", posts[0][3])
+        self.assertIn("unpair all cameras", posts[0][3])
 
     def test_model_switch_writes_identity_and_never_the_name(self):
         runner = self.runner()

@@ -343,7 +343,7 @@ class Runner:
             if cameras is None:
                 return _failed("precondition_failed: camera state unavailable")
             if cameras:
-                return _failed("precondition_failed: a camera is paired")
+                return _failed("precondition_failed: unpair all cameras to switch model")
             try:
                 target = targets.detect(self.state_dir, instance=current,
                                         unit="" if current == "default" else None)
