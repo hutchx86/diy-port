@@ -920,3 +920,27 @@ class TestRetryAction(unittest.TestCase):
         self.assertFalse(reporter._wait_or_wake(stop, None, 5))
         wake = threading.Event()
         self.assertFalse(reporter._wait_or_wake(stop, wake, 5))
+
+class SampleBufferTest(unittest.TestCase):
+    def test_sampler_fills_and_drops_delivered(self):
+        import reporter
+        count = {"n": 0}
+
+        def collect():
+            count["n"] += 1
+            return {
+                "collected_at": "2026-01-01T00:00:00.%06dZ" % count["n"],
+                "metrics": {"cpu.percent": float(count["n"])},
+            }
+
+        with mock.patch.object(reporter, "SAMPLE_INTERVAL", 0.01):
+            buf = reporter._SampleBuffer()
+            buf.start(collect)
+            time.sleep(0.06)
+            snap = buf.snapshot()
+            self.assertTrue(snap)
+            cutoff = snap[0]["collected_at"]
+            buf.drop_through(cutoff)
+            rest = buf.snapshot()
+            buf.stop()
+        self.assertTrue(all(s["collected_at"] > cutoff for s in rest))
