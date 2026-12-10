@@ -220,7 +220,7 @@ URLs from it, and the device's own IP left paired cameras without thumbnails.
 | `ResetAIPortStreams` | Stop every stream (console, firmware ≥ 4.75.6). | Stops all pulls and detectors but keeps track state, since `UiStreamControl` follows straight away; reply `{}` |
 | `ChangeVideoSettings` | A query, not a push. | `{video:{video1:{enabled,width,height,fps,bitrate},video2,video3}, audio:{...}}` - `{}` blocks provisioning. |
 | `ChangeIspSettings` | Query. | `{irLedMode:"auto", wdr:1}` |
-| `ChangeSmartDetectSettings` | Zones for a paired camera: `zones`, `excludeZones`, `lines` (vertices 0–1000), and `eventStartMSec`. | Stored per `deviceID`; detections outside detect zones / inside exclude zones are dropped; lines drive Line Crossing; `eventStartMSec` is how long a new track must be seen before it joins the event (section 5). Per-zone sensitivity isn't applied. |
+| `ChangeSmartDetectSettings` | Zones for a paired camera: `zones`, `excludeZones`, `lines` (vertices 0-1000), and `eventStartMSec`. | Stored per `deviceID`; detections outside detect zones / inside exclude zones are dropped; lines drive Line Crossing; `eventStartMSec` is how long a new track must be seen before it joins the event (section 5). Per-zone sensitivity isn't applied. |
 | `ChangeSmartMotionSettings` | Enhanced motion. `enable`, `zones`, `lingerEventStartMSec`, `lingerEventStopMSec` and `eventMaxDurationMSec` (default 5 min). | Stored; drives `EventSmartMotion`: start after motion persists for the linger-start time, stop after the linger-stop time with no motion, and split the event at the max duration. Nothing is sent until `enable` is true. |
 | `GetRequest` (`what` contains `snapshot`) | Fetch a thumbnail named in an earlier event: `filename`, `uri`, `what`, `deviceID`. | Ack `{}`, then upload the JPEG to `uri` (section 6). |
 | `UpdateFaceDBRequest` | URL of Protect's known-faces DB. | Ack, download to `<state>/facedb/known.db` (matching not implemented). |
@@ -280,7 +280,7 @@ Key rules:
   console recording the object types.
 - `zones: [1]` makes it a *zone* event; a line event uses `linesStatus` and `lines`
   instead (see below).
-- `coord` is `[x, y, w, h]` on a 0–1000 grid of Protect's **16:9 canvas** the height of
+- `coord` is `[x, y, w, h]` on a 0-1000 grid of Protect's **16:9 canvas** the height of
   the video. A non-16:9 camera sits centred in it, so boxes are converted before
   sending (`_to_protect`).
 - `clockWall` and the other clocks are the analysed frame's time: each frame is stamped
