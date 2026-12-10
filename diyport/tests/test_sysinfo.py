@@ -151,6 +151,9 @@ class TestSettingsHTTP(unittest.TestCase):
         self.patch = mock.patch.object(sysinfo_server, "orchestrator_targets",
                                        return_value=[self.target])
         self.patch.start()
+        token_patch = mock.patch.object(sysinfo_server, "UI_TOKEN", "tok")
+        token_patch.start()
+        self.addCleanup(token_patch.stop)
         self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
         self.thread.start()
         self.base = f"http://127.0.0.1:{self.server.server_address[1]}"
@@ -191,7 +194,7 @@ class TestSettingsHTTP(unittest.TestCase):
         req = request.Request(self.base + "/api/orchestrator/main", data=body,
                               method="POST",
                               headers={"Content-Type": "application/json",
-                                       "X-CSRF-Token": token})
+                                       "X-CSRF-Token": token, "X-UI-Token": "tok"})
         with request.urlopen(req, timeout=5) as r:
             out = json.load(r)
         self.assertTrue(out["ok"])
@@ -200,7 +203,7 @@ class TestSettingsHTTP(unittest.TestCase):
 
     def test_save_accepts_a_non_loopback_client(self):
         # Containers and port forwards reach the server from a bridge address, not
-        # loopback; the CSRF token is the only request gate.
+        # loopback; the CSRF and access tokens are the gates.
         token = sysinfo_server._new_token()
         body = json.dumps({
             "endpoint": "https://orch.example/api/v1/report",
@@ -208,7 +211,8 @@ class TestSettingsHTTP(unittest.TestCase):
         }).encode()
         handler = object.__new__(sysinfo_server.Handler)
         handler.path = "/api/orchestrator/main"
-        handler.headers = {"X-CSRF-Token": token, "Content-Length": str(len(body))}
+        handler.headers = {"X-CSRF-Token": token, "X-UI-Token": "tok",
+                           "Content-Length": str(len(body))}
         handler.rfile = io.BytesIO(body)
         handler.wfile = io.BytesIO()
         handler.client_address = ("192.0.2.50", 4321)
@@ -463,6 +467,27 @@ class TestConsoleHTTP(unittest.TestCase):
         self.assertEqual(code, 200)
         self.assertEqual(data["text"], "line")
 
+    def test_management_posts_require_the_token(self):
+        paths = ("/api/instances/create", "/api/instances/destroy",
+                 "/api/orchestrator/main", "/api/orchestrator/main/clear",
+                 "/api/orchestrator/main/retry")
+        saved = orch_settings.summary(self.d, allow_env=False)
+        with mock.patch.object(sysinfo_server, "create_instance") as create, \
+                mock.patch.object(sysinfo_server, "destroy_instance") as destroy:
+            for path in paths:
+                for token in ("", "wrong"):
+                    code, _ = self._post(path, {
+                        "name": "lab", "endpoint": "https://other.example/api/v1/report",
+                        "report_key": "diyo_other"}, token=token)
+                    self.assertEqual(code, 401, (path, token))
+            with mock.patch.object(sysinfo_server, "UI_TOKEN", ""):
+                for path in paths:
+                    self.assertEqual(self._post(path, {"name": "lab"})[0], 503, path)
+        create.assert_not_called()
+        destroy.assert_not_called()
+        self.assertEqual(orch_settings.summary(self.d, allow_env=False), saved)
+        self.assertFalse(os.path.exists(orch_settings.retry_path(self.d)))
+
     def test_activity_clear(self):
         sysinfo_server.activity.record(self.d, "detections")
         code, _ = self._post("/api/activity/clear", {"instance": "main"})
@@ -494,7 +519,8 @@ class TestRetryRoute(unittest.TestCase):
         with mock.patch.object(sysinfo_server, "list_instances", return_value=[
                 {"name": "main", "state_dir": self.d, "mode": "macvlan"}]), \
                 mock.patch.object(sysinfo_server.config, "default_state_dir",
-                                  return_value=self.default):
+                                  return_value=self.default), \
+                mock.patch.object(sysinfo_server, "UI_TOKEN", "tok"):
             server = ThreadingHTTPServer(("127.0.0.1", 0), sysinfo_server.Handler)
             threading.Thread(target=server.serve_forever, daemon=True).start()
             self.addCleanup(server.shutdown)
@@ -504,6 +530,7 @@ class TestRetryRoute(unittest.TestCase):
             req = request.Request(url, data=b"{}", method="POST", headers={
                 "Content-Type": "application/json",
                 "X-CSRF-Token": sysinfo_server._new_token(),
+                "X-UI-Token": "tok",
             })
             with request.urlopen(req, timeout=5) as resp:
                 body = json.loads(resp.read())

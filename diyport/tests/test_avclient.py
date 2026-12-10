@@ -118,6 +118,23 @@ class TestDirectStreamURL(unittest.TestCase):
             av._start_stream("D", None, None, None, url="file:///etc/passwd")
 
 
+class TestDeviceIdValidation(unittest.TestCase):
+    def test_path_like_ids_never_reach_a_handler(self):
+        for bad in ("../../etc/x", "/root/x", "a/b", "a\\b\n", "x" * 65, 5, ["A"]):
+            with mock.patch.object(av, "_start_stream") as start, \
+                    mock.patch.object(av, "send_msg") as send:
+                av.handle_function(None, {"functionName": "UiStreamControl", "messageId": 1,
+                                          "payload": {"deviceID": bad, "streaming": True,
+                                                      "ip": "192.0.2.1", "port": 7447,
+                                                      "uri": "s"}}, {})
+            start.assert_not_called()
+            send.assert_not_called()
+
+    def test_real_ids_are_accepted(self):
+        for good in ("AABBCCDDEEFF", "aa:bb:cc:dd:ee:ff", "CAM", "cam-1"):
+            self.assertTrue(av._valid_device_id(good), good)
+
+
 class TestGeometry(unittest.TestCase):
     def test_point_in_polygon(self):
         self.assertTrue(av._point_in_polygon(5, 5, SQUARE))

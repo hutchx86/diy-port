@@ -151,9 +151,10 @@ in Protect before deleting it.
 
 The repo-root `compose.yaml` includes an optional `webui` service that runs
 `sysinfo_server.py` on `127.0.0.1:8090` by default: CPU per-core, memory,
-GPU/NPU when present, and the Coral's USB link speed. It has **no auth**. To
-reach it from the LAN, change its `--bind-ip` to `0.0.0.0`; any client that can
-reach the port can also manage instances and save orchestrator keys. The
+GPU/NPU when present, and the Coral's USB link speed. Status has **no auth**
+unless `DIY_WEBUI_PASSWORD` is set. To reach it from the LAN, change its
+`--bind-ip` to `0.0.0.0`. Changes, including saving orchestrator keys, and logs
+need an access token: set `DIY_WEBUI_TOKEN` on the service. The
 instance buttons are `instance_manager` (board) features; ignore them off-board.
 Remove the `webui` service if you do not want it. The bridge stack does not
 include the web UI.

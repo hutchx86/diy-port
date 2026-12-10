@@ -70,8 +70,9 @@ restarted by that button.
   always work; other names get 421 to block DNS rebinding.
 - `DIY_WEBUI_PASSWORD` or `--password-file` enables HTTP Basic auth (any user
   name), as an outer gate for the whole page.
-- `DIY_WEBUI_TOKEN` or `--token-file` enables saving settings, reading logs and
-  restarting. The installer creates `diyport/instances/webui-token` at `0600` and
+- `DIY_WEBUI_TOKEN` or `--token-file` enables every change (settings, restarts,
+  orchestrator settings, creating and tearing down instances) and reading logs.
+  Without it those are disabled. The installer creates `diyport/instances/webui-token` at `0600` and
   passes `--token-file`. The page keeps the token in `sessionStorage`; it is sent
   as `X-UI-Token` and never written into the env file or returned by the server.
 - Writes also need the per-page CSRF token (`X-CSRF-Token`), and a POST's
@@ -79,6 +80,8 @@ restarted by that button.
 - There is no TLS; use a trusted network or an SSH tunnel.
 
 ## HTTP endpoints
+
+Every `POST` needs `X-UI-Token` as well as the CSRF token.
 
 | Method | Path | Purpose |
 |---|---|---|
@@ -95,8 +98,9 @@ restarted by that button.
 | POST | `/api/instances/create` / `destroy` | create or tear down a macvlan instance |
 
 The env and test endpoints return `400` for an unknown key or a value outside the
-catalog's range, `409` when the target file is not writable, and `503` when no
-access token is configured.
+catalog's range and `409` when the target file is not writable. Every `POST`
+returns `401` for a missing or wrong access token and `503` when none is
+configured.
 
 ## Activity feed
 
@@ -113,5 +117,4 @@ event carries the inference time of the frame that produced it.
 - The console does not mount the Docker socket and does not recreate containers;
   Docker mode tells the operator to run `docker compose up -d`.
 - Logs are redacted through `config.redact` before they reach the browser.
-- Status and stats are readable without the token; only the write/log/restart
-  actions require it.
+- Status and stats are readable without the token; changes and logs require it.

@@ -237,8 +237,8 @@ sudo scripts/install.sh --console <UNVR-IP> [--parent-iface <iface>]
 - Opens the five-view console on `127.0.0.1:8090` by default (`--webui-port` and
   `--webui-bind` to change) for board stats, per-instance settings, services,
   logs, models and instance management. The installer creates
-  `diyport/instances/webui-token` (0600) and passes `--token-file`; saving
-  settings, reading logs and restarting need that token. Use
+  `diyport/instances/webui-token` (0600) and passes `--token-file`; making
+  any change and reading logs need that token. Use
   `--webui-bind 0.0.0.0` to expose it on the LAN and add `DIY_WEBUI_PASSWORD` for
   Basic auth. See [docs/webui.md](docs/webui.md).
 
@@ -668,7 +668,8 @@ and the target adapter live in `diyport/catalog.py`, `envfile.py` and
 shared library. Details, precedence and the HTTP endpoints are in
 [`docs/webui.md`](docs/webui.md).
 
-Saving settings, reading logs and restarting need the UI access token
+Every change (settings, restarts, orchestrator settings, instances) and reading
+logs need the UI access token
 (`DIY_WEBUI_TOKEN`, or `--token-file`; the installer creates
 `diyport/instances/webui-token`). Status and stats remain readable. The page
 keeps the token in `sessionStorage`; it is never written into the env file.
@@ -737,13 +738,12 @@ port forwards never present a loopback peer. Request gates:
   per-page CSRF token.
 - Optional password: `DIY_WEBUI_PASSWORD` or `--password-file <path>` enables
   HTTP Basic auth (any user name). Without it, the server warns at start when
-  bound off loopback, and anyone who can reach the port can read status and
-  manage instances.
-- Write/log token: `DIY_WEBUI_TOKEN` or `--token-file <path>` (the installer
-  creates `diyport/instances/webui-token` at 0600). Saving settings, reading logs
-  and restarting need `X-UI-Token`; the page reads it from Settings. Without a
-  token those actions are disabled; status and the orchestrator form remain
-  available.
+  bound off loopback, and anyone who can reach the port can read status.
+- Access token: `DIY_WEBUI_TOKEN` or `--token-file <path>` (the installer
+  creates `diyport/instances/webui-token` at 0600). Every `POST` (settings,
+  restarts, the orchestrator form, creating and tearing down instances) and
+  reading logs need `X-UI-Token`; the page reads it from Settings. Without a
+  token those actions are disabled; status remains readable.
 
 There is no TLS, so also restrict the port at the network layer.
 
