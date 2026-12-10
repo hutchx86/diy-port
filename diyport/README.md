@@ -146,7 +146,7 @@ sudo scripts/install.sh --console <UNVR-IP> [--parent-iface <iface>]
 
 Options: `--name NAME`, `--accel auto|rknn|edgetpu|openvino|cpu|none` (default `auto`; `--no-npu`
 is an alias for `none`), `--rknn PATH`, `--rknn-url URL` / `--rknn-sha256 HEX`,
-`--webui-port N`, `--webui-bind ADDR` (default `127.0.0.1`; `0.0.0.0` for LAN). The installer creates `diyport/instances/webui-token` (0600) and passes `--token-file`; saving settings, reading logs and restarting need it. Add `DIY_WEBUI_PASSWORD` for Basic auth; see `docs/webui.md`. Run as root. The manual equivalent:
+`--webui-port N`, `--webui-bind ADDR` (default `127.0.0.1`; `0.0.0.0` for LAN). The installer creates `diyport/instances/webui-token` (0600) and passes `--token-file`; making any change and reading logs need it. Add `DIY_WEBUI_PASSWORD` for Basic auth; see `docs/webui.md`. Run as root. The manual equivalent:
 
 ```bash
 pip install -r requirements.txt

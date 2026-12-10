@@ -327,9 +327,10 @@ def _webui_hostname():
 #   - a POST's Origin, when sent, must match its Host (stops cross-site requests);
 #   - the CSRF token from the page;
 #   - an optional password (DIY_WEBUI_PASSWORD or --password-file, HTTP Basic auth);
-#   - the write/log access token (DIY_WEBUI_TOKEN or --token-file, X-UI-Token).
-# Without a password or token anyone who can reach the port can read status and manage
-# instances, so the default bind stays loopback-only.
+#   - the access token (DIY_WEBUI_TOKEN or --token-file, X-UI-Token), needed for every
+#     POST and for logs.
+# Without a password anyone who can reach the port can read status, so the default bind
+# stays loopback-only.
 MAX_BODY_BYTES = 64 * 1024
 CSRF_MAX_TOKENS = 256
 CSRF_TOKENS = collections.OrderedDict()
@@ -356,7 +357,7 @@ def _check_token(token):
 def load_ui_token(path):
     """DIY_WEBUI_TOKEN, else the file at `path`, created 0600 when missing.
 
-    An empty result disables the settings and log endpoints rather than leaving them
+    An empty result disables every POST and the log endpoint rather than leaving them
     open: the default is no token, so a manual run must opt in with --token-file.
     """
     env = (os.environ.get("DIY_WEBUI_TOKEN") or "").strip()
@@ -755,10 +756,10 @@ class Handler(BaseHTTPRequestHandler):
         return True
 
     def _require_ui_token(self):
-        """Write/log gate. No configured token means the action is disabled."""
+        """Gate for every POST and for logs. No configured token disables them."""
         if not UI_TOKEN:
             self._deny(503, "no access token configured; set DIY_WEBUI_TOKEN or "
-                            "--token-file to enable settings, logs and restarts")
+                            "--token-file to enable changes and logs")
             return False
         if not ui_token_ok(self.headers.get("X-UI-Token", "")):
             self._deny(401, "access token required")
@@ -857,6 +858,10 @@ class Handler(BaseHTTPRequestHandler):
         if not _check_token(self.headers.get("X-CSRF-Token", "")):
             self._send_json({"error": "invalid CSRF token"}, status=403)
             return
+        # Every POST changes something, so all of them need the access token. The CSRF
+        # token alone is no gate: anyone who can load the page has one.
+        if not self._require_ui_token():
+            return
         path = urlsplit(self.path).path
         payload, error = self._read_json()
         if error:
@@ -864,8 +869,6 @@ class Handler(BaseHTTPRequestHandler):
             return
         try:
             if path in ("/api/env", "/api/restart", "/api/test", "/api/activity/clear"):
-                if not self._require_ui_token():
-                    return
                 name = str(payload.get("instance") or "")
                 inst = _target_instance(name)
                 if not inst:
@@ -968,7 +971,7 @@ def main():
                         help="require HTTP Basic auth with the password in this file "
                              "(else DIY_WEBUI_PASSWORD; any user name)")
     parser.add_argument("--token-file", default=os.environ.get("DIY_WEBUI_TOKEN_FILE"),
-                        help="access token file for settings, logs and restarts "
+                        help="access token file for all changes and for logs "
                              "(else DIY_WEBUI_TOKEN). Missing token disables those.")
     args = parser.parse_args()
     global WEBUI_PASSWORD, UI_TOKEN
@@ -978,11 +981,11 @@ def main():
     UI_TOKEN = load_ui_token(args.token_file)
     if not WEBUI_PASSWORD and args.bind_ip not in ("127.0.0.1", "::1", "localhost"):
         print("warning: no web UI password set; anyone who can reach "
-              f"{args.bind_ip}:{args.port} can read status and manage the instances",
+              f"{args.bind_ip}:{args.port} can read status",
               file=sys.stderr)
     if not UI_TOKEN:
-        print("warning: no settings access token; set DIY_WEBUI_TOKEN or --token-file "
-              "to enable saving settings, reading logs and restarting", file=sys.stderr)
+        print("warning: no access token; set DIY_WEBUI_TOKEN or --token-file to enable "
+              "changes (settings, instances, restarts) and logs", file=sys.stderr)
     server = ThreadingHTTPServer((args.bind_ip, args.port), Handler)
     print(f"sysinfo server listening on {args.bind_ip}:{args.port}")
     server.serve_forever()

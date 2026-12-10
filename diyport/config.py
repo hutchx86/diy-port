@@ -484,6 +484,37 @@ def effective_fw_version(configured, state_dir=None):
     return pinned_fw_version(state_dir) or configured
 
 
+def _valid_hosts(hosts):
+    return isinstance(hosts, list) and all(isinstance(h, str) and h for h in hosts)
+
+
+def valid_adopt_payload(payload):
+    """True when an adopt POST is safe to persist: hosts (if sent) is a list of
+    non-empty strings, token (if sent) is a string, and at least one is non-empty.
+    The POST is unauthenticated and its readers index and hash these values."""
+    if not isinstance(payload, dict):
+        return False
+    hosts, token = payload.get("hosts"), payload.get("token")
+    if hosts is not None and not _valid_hosts(hosts):
+        return False
+    if token is not None and not isinstance(token, str):
+        return False
+    return bool(hosts or token)
+
+
+def clean_adopt_state(state):
+    """A saved adopt state without malformed hosts/token, so a bad file written by an
+    older version reads as not adopted instead of crashing its reader."""
+    if not isinstance(state, dict):
+        return {}
+    state = dict(state)
+    if not _valid_hosts(state.get("hosts")):
+        state.pop("hosts", None)
+    if not isinstance(state.get("token"), str):
+        state.pop("token", None)
+    return state
+
+
 def read_adopt_state(state_dir=None):
     """The adopt_state.json dict, or {} when missing/unreadable."""
     path = os.path.join(state_dir or default_state_dir(), "adopt_state.json")
@@ -492,7 +523,7 @@ def read_adopt_state(state_dir=None):
             data = json.load(f)
     except (OSError, json.JSONDecodeError):
         return {}
-    return data if isinstance(data, dict) else {}
+    return clean_adopt_state(data)
 
 
 def is_adopted(state_dir=None):

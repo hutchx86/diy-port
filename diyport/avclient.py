@@ -4995,12 +4995,25 @@ def _version_from_update_uri(uri):
 AIPORT_POE_TYPE = "802.3at"
 
 
+# A deviceID names files (snapshot, face crop), so it must never hold a path separator.
+_DEVICE_ID_RE = re.compile(r"[A-Za-z0-9_.:-]{1,64}")
+
+
+def _valid_device_id(device_id):
+    return isinstance(device_id, str) and _DEVICE_ID_RE.fullmatch(device_id) is not None
+
+
 def handle_function(ws, msg, device_info):
     fn = msg.get("functionName")
     payload = msg.get("payload") or {}
     msg_id = msg.get("messageId")
     log.info("<<< received functionName=%r messageId=%s from=%r to=%r payload=%s",
              fn, msg_id, msg.get("from"), msg.get("to"), payload)
+
+    if isinstance(payload, dict) and payload.get("deviceID") not in (None, "") \
+            and not _valid_device_id(payload["deviceID"]):
+        log.warning("ignoring %r with an invalid deviceID %r", fn, payload["deviceID"])
+        return
 
     if fn == "UiStreamControl":
         device_id = payload.get("deviceID")
@@ -5550,7 +5563,7 @@ def main():
         # Read adopt state if present but don't block; dial args.host pre-adopt.
         try:
             with open(ADOPT_STATE_FILE) as f:
-                state = json.load(f)
+                state = config.clean_adopt_state(json.load(f))
         except (OSError, json.JSONDecodeError):
             state = {}
         hosts = state.get("hosts") or []

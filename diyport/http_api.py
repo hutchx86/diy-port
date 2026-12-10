@@ -235,9 +235,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.wfile.write(data)
 
     def _persist_adopt(self, mgmt_payload):
-        if not isinstance(mgmt_payload, dict) or not (
-                mgmt_payload.get("hosts") or mgmt_payload.get("token")):
-            log.warning("ignoring adopt payload without hosts/token")
+        if not config.valid_adopt_payload(mgmt_payload):
+            log.warning("ignoring adopt payload with missing or malformed hosts/token")
             return False
         self.server.aiport_config["last_adopt_payload"] = mgmt_payload
         log.info("=" * 70)

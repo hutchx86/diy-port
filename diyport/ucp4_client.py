@@ -114,7 +114,7 @@ def wait_for_adopt_state(fallback_host_port, poll_interval=1.0, fallback_after=1
         if os.path.exists(ADOPT_STATE_FILE):
             try:
                 with open(ADOPT_STATE_FILE) as f:
-                    state = json.load(f)
+                    state = config.clean_adopt_state(json.load(f))
                 if state.get("hosts"):
                     return state
             except (OSError, json.JSONDecodeError):
@@ -217,7 +217,7 @@ def _read_current_token():
         return None
     try:
         with open(ADOPT_STATE_FILE) as f:
-            return json.load(f).get("token")
+            return config.clean_adopt_state(json.load(f)).get("token")
     except (OSError, json.JSONDecodeError):
         return None
 

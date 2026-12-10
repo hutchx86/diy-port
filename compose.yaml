@@ -40,8 +40,8 @@ services:
     #   - ./diyport/aiport.cfg:/app/diyport/aiport.cfg:ro   # full identity/network surface
 
   # Optional status page on :8090 (CPU/mem; no auth; loopback by default). For LAN
-  # access change --bind-ip to 0.0.0.0; management then accepts any client that can
-  # reach the port. GPU/NPU panels are RK3588-only.
+  # access change --bind-ip to 0.0.0.0. Changes and logs need an access token: set
+  # DIY_WEBUI_TOKEN under `environment`. GPU/NPU panels are RK3588-only.
   webui:
     image: diyport-cpu
     build:
