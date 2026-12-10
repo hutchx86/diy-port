@@ -162,6 +162,25 @@ Full commands, options and caveats are in
 [docs/how-to/install.md](docs/how-to/install.md). ONVIF assignment is in
 [docs/how-to/onvif.md](docs/how-to/onvif.md).
 
+### Install via diy orchestrator
+
+If you run [diy-orchestrator](https://github.com/hutchx86/diy-orchestrator),
+open **Deployments**, then **New deployment**, then **diy-port**:
+
+- **Quick install** returns one command. It redeems a single-use enrollment
+  token, clones diy-port, writes `/etc/diy-port/orchestrator.env` at 0600 and
+  restarts the instance. The keys never appear in the command.
+- **Host install** is available when a host agent is enrolled. Select the host
+  in the form and the orchestrator queues `host.deploy`; the Linux/systemd host
+  runs the same installer with root.
+- **Manual** or **Import existing** creates the project and shows the report
+  endpoint and keys once. Add them to a daemon you install yourself.
+
+The device or host must reach the orchestrator. See the orchestrator's
+[first deployment](https://github.com/hutchx86/diy-orchestrator/blob/main/docs/tutorials/first-deployment.md)
+and [hosts](https://github.com/hutchx86/diy-orchestrator/blob/main/docs/how-to/hosts.md)
+guides.
+
 ## Configuration
 
 Identity, network mode, the console address and the detector live in
