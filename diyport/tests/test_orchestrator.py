@@ -7,6 +7,7 @@ import os
 import sys
 import tempfile
 import threading
+import time
 import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from datetime import datetime, timedelta, timezone
@@ -62,6 +63,14 @@ class TestPayload(unittest.TestCase):
             adopted=adopted, console="console.example",
             capabilities=control.CAPABILITIES,
             started_epoch=self.now.timestamp() - 60, now=self.now, outage=outage)
+
+    def test_model_follows_identity(self):
+        report = payload.build_report(
+            runtime=None, host=host(),
+            identity={"id": "dev", "name": "AI Port", "model": "UP AI PORT X"},
+            adopted=False, console="", capabilities=[],
+            started_epoch=self.now.timestamp(), now=self.now)
+        self.assertEqual(report["instance"]["model"], "UP AI PORT X")
 
     def test_ok_report(self):
         report = self.build(runtime(self.now))
@@ -213,6 +222,20 @@ class TestClientConfig(unittest.TestCase):
         self.assertEqual(status, 202)
         self.assertEqual(client.reported_camera_names(body), {"020000000001": "Driveway"})
 
+    def test_integration_boundary_errors_are_distinct(self):
+        with self.assertRaises(client.UnknownIntegration) as ctx:
+            client._raise_for_status(422, b'{"error":{"code":"unknown_integration"}}')
+        self.assertEqual(ctx.exception.code, "unknown_integration")
+
+        with self.assertRaises(client.IntegrationUnavailable) as ctx:
+            client._raise_for_status(503, b'{"error":{"code":"integration_not_loaded"}}',
+                                     {"Retry-After": "60"})
+        self.assertEqual(ctx.exception.retry_after, 60)
+
+        with self.assertRaises(client.Invalid) as ctx:
+            client._raise_for_status(409, b'{"error":{"code":"kind_mismatch"}}')
+        self.assertEqual(ctx.exception.code, "kind_mismatch")
+
 
 class TestSettings(unittest.TestCase):
     def setUp(self):
@@ -315,28 +338,59 @@ class TestActions(unittest.TestCase):
         self.assertEqual(posts[0][1], "failed")
         self.assertIn("wrong_instance", posts[0][3])
 
-    def test_rename_refused_with_camera(self):
+    def test_model_switch_refuses_unknown_model(self):
+        runner = self.runner()
+        posts = []
+        runner.handle({"id": "c4", "action": "instance.model",
+                       "params": {"name": "main", "model": "AI Port Z"}},
+                      lambda *p: posts.append(p))
+        self.assertEqual(posts[0][1], "failed")
+        self.assertIn("model must be", posts[0][3])
+
+    def test_model_switch_refused_with_camera(self):
         runner = self.runner()
         posts = []
         with mock.patch.object(control, "_camera_count", return_value=1):
-            runner.handle({"id": "c4", "action": "instance.rename",
-                           "params": {"name": "main", "new_name": "lab"}},
+            runner.handle({"id": "c3m", "action": "instance.model",
+                           "params": {"name": "main", "model": "AI Port X"}},
                           lambda *p: posts.append(p))
         self.assertEqual(posts[0][1], "failed")
-        self.assertIn("camera is paired", posts[0][3])
+        self.assertIn("unpair all cameras", posts[0][3])
 
-    def test_rename_posts_before_restart(self):
+    def test_model_switch_writes_identity_and_never_the_name(self):
         runner = self.runner()
         order = []
+        written = {}
+
+        def write(_path, values):
+            written.update(values)
+            return sorted(values), ""
+
+        def restart(_dir, instance=None):
+            order.append(("restart", instance))
+
         with mock.patch.object(control, "_camera_count", return_value=0), \
+                mock.patch.object(control.targets, "detect",
+                               return_value={"env_file": self.d + "/diyport.env", "env_writable": True,
+                                             "note": ""}), \
+                mock.patch.object(control.envfile, "write_identity", side_effect=write), \
+                mock.patch.object(control.config, "pin_fw_version",
+                                  side_effect=lambda _dir, version: order.append(("pin", version))), \
+                mock.patch.object(control.targets, "restart", side_effect=restart), \
                 mock.patch.object(control.config, "set_device_name",
-                                  side_effect=lambda *a: order.append(("name", a[1]))), \
-                mock.patch.object(control.instance_manager, "refresh_instance",
-                                  side_effect=lambda name: order.append(("restart", name))):
-            runner.handle({"id": "c5", "action": "instance.rename",
-                           "params": {"name": "main", "new_name": "lab"}},
+                                  side_effect=AssertionError("the device name must not change")):
+            runner.handle({"id": "c5", "action": "instance.model",
+                           "params": {"name": "main", "model": "AI Port X"}},
                           lambda *p: order.append(("post", p[1])))
-        self.assertEqual(order, [("name", "lab"), ("post", "succeeded"), ("restart", "main")])
+
+        self.assertEqual(written["AIPORT_SYSID"], "0xa5f5")
+        self.assertEqual(written["AIPORT_PLATFORM"], "UP AI PORT X")
+        self.assertEqual(written["AIPORT_DISCOVERY_PLATFORM"], "UP-AI-Port")
+        self.assertEqual(written["AIPORT_FW_VERSION"], "5.4.1")
+        self.assertEqual(written["AIPORT_DISCOVERY_FW_VERSION"],
+                         "aiportX.qcs8550.v5.4.1.emu.261103.0000")
+        self.assertEqual(order, [("pin", "5.4.1"), ("post", "succeeded"),
+                                 ("restart", "main")])
 
     def test_destroy_requires_confirm_and_posts_before(self):
         runner = self.runner()
@@ -710,6 +764,183 @@ class TestReporterLoop(unittest.TestCase):
         self.assertTrue(status["outage_active"])
         self.assertEqual(status["outage_failures"], 1)
 
+    def test_integration_unavailable_uses_retry_after(self):
+        settings.save(self.d, endpoint="http://127.0.0.1/api/v1/report", report_key="diyo_r",
+                      allow_env=False)
+        with mock.patch.object(self.reporter, "_host_metrics", return_value={}), \
+                mock.patch.object(self.reporter.client, "post_report",
+                                  side_effect=client.IntegrationUnavailable(
+                                      "not loaded", 503, 90, code="integration_not_loaded")):
+            wait = self.reporter._report_cycle(
+                self.d, {"id": "x"}, "", 0, self.reporter._LoopState())
+        self.assertEqual(wait, 90)
+        status = settings.read_status(self.d)
+        self.assertEqual(status["last_status"], 503)
+        self.assertEqual(status["last_error"], "integration_not_loaded")
+
+    def test_unknown_integration_waits_an_hour(self):
+        settings.save(self.d, endpoint="http://127.0.0.1/api/v1/report", report_key="diyo_r",
+                      allow_env=False)
+        with mock.patch.object(self.reporter, "_host_metrics", return_value={}), \
+                mock.patch.object(self.reporter.client, "post_report",
+                                  side_effect=client.UnknownIntegration(
+                                      "unknown", 422, code="unknown_integration")):
+            wait = self.reporter._report_cycle(
+                self.d, {"id": "x"}, "", 0, self.reporter._LoopState())
+        self.assertEqual(wait, 3600)
+        status = settings.read_status(self.d)
+        self.assertEqual(status["last_status"], 422)
+        self.assertEqual(status["last_error"], "unknown_integration")
+
+    def test_control_poll_uses_a_long_wait(self):
+        import control
+        stop = mock.MagicMock()
+        stop.is_set.side_effect = [False, True]
+        seen = {}
+
+        def get(url, key, **kwargs):
+            seen["url"] = url
+            seen["timeout"] = kwargs.get("timeout")
+            return None
+
+        cfg = {"commands_url": "https://o/api/v1/commands", "control_key": "diyo_c"}
+        with mock.patch.object(control.client, "get_command", side_effect=get):
+            control.run_loop(lambda: (cfg, ""), None, stop, interval=5)
+        self.assertIn("wait=25s", seen["url"])
+        self.assertGreaterEqual(seen["timeout"], 30)
+
+    def test_recovery_sends_buffered_samples_once(self):
+        settings.save(self.d, endpoint="http://127.0.0.1/api/v1/report", report_key="diyo_r",
+                      allow_env=False)
+        loop = self.reporter._LoopState()
+        sent = []
+
+        def post(_cfg, report):
+            sent.append(json.loads(json.dumps(report)))
+            if len(sent) <= 2:
+                raise OSError("down")
+            return 202, {}
+
+        with mock.patch.object(self.reporter, "_host_metrics",
+                               return_value={"cpu_percent": 12.0}), \
+                mock.patch.object(self.reporter.client, "post_report", side_effect=post):
+            for _ in range(4):
+                self.reporter._report_cycle(self.d, {"id": "x"}, "", 0, loop)
+
+        self.assertNotIn("samples", sent[0])
+        self.assertEqual(len(sent[1]["samples"]), 1)
+        self.assertEqual(len(sent[2]["samples"]), 2)
+        self.assertEqual(sent[2]["samples"][0]["metrics"], {"cpu.percent": 12.0})
+        self.assertNotIn("samples", sent[3])
+
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestRetryAction(unittest.TestCase):
+    """The orchestrator.retry command cuts the reporter's backoff short."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.d = self.tmp.name
+
+    def test_retry_command_wakes_the_reporter(self):
+        wake = threading.Event()
+        runner = control.Runner(self.d, wake)
+        status, result, error, _ = runner.dispatch(
+            {"action": "orchestrator.retry", "params": {}})
+        self.assertEqual(status, "succeeded")
+        self.assertEqual(result, {"retry": True})
+        self.assertEqual(error, "")
+        self.assertTrue(wake.is_set())
+
+    def test_retry_without_wake_keeps_working(self):
+        runner = control.Runner(self.d)
+        status, _, _, _ = runner.dispatch(
+            {"action": "orchestrator.retry", "params": {}})
+        self.assertEqual(status, "succeeded")
+
+    def test_control_unknown_integration_backs_off_one_minute(self):
+        stop = threading.Event()
+        waits = []
+
+        def fake_wait(seconds):
+            waits.append(seconds)
+            stop.set()
+            return None
+
+        cfg = {"commands_url": "http://127.0.0.1/api/v1/commands",
+               "control_key": "diyo_c", "ca": None}
+        with mock.patch.object(control.client, "get_command",
+                               side_effect=control.client.UnknownIntegration(
+                                   "unknown", 422, code="unknown_integration")), \
+                mock.patch.object(stop, "wait", side_effect=fake_wait):
+            control.run_loop(lambda: (cfg, None), control.Runner(self.d), stop)
+        self.assertEqual(waits, [60])
+
+    def test_control_unloaded_integration_honours_retry_after(self):
+        stop = threading.Event()
+        waits = []
+
+        def fake_wait(seconds):
+            waits.append(seconds)
+            stop.set()
+            return None
+
+        cfg = {"commands_url": "http://127.0.0.1/api/v1/commands",
+               "control_key": "diyo_c", "ca": None}
+        for retry_after, want in ((90, 90), (None, 60)):
+            waits.clear()
+            stop.clear()
+            with self.subTest(retry_after=retry_after), \
+                    mock.patch.object(control.client, "get_command",
+                                      side_effect=control.client.IntegrationUnavailable(
+                                          "not loaded", 503, retry_after,
+                                          code="integration_not_loaded")), \
+                    mock.patch.object(stop, "wait", side_effect=fake_wait):
+                control.run_loop(lambda: (cfg, None), control.Runner(self.d), stop)
+            self.assertEqual(waits, [want])
+
+    def test_wait_or_wake_returns_early_and_clears(self):
+        import reporter
+        stop = threading.Event()
+        wake = threading.Event()
+        wake.set()
+        started = time.monotonic()
+        self.assertTrue(reporter._wait_or_wake(stop, wake, 3600))
+        self.assertLess(time.monotonic() - started, 1.0)
+        self.assertFalse(wake.is_set())
+
+    def test_wait_or_wake_stops_on_stop(self):
+        import reporter
+        stop = threading.Event()
+        stop.set()
+        self.assertFalse(reporter._wait_or_wake(stop, None, 5))
+        wake = threading.Event()
+        self.assertFalse(reporter._wait_or_wake(stop, wake, 5))
+
+class SampleBufferTest(unittest.TestCase):
+    def test_sampler_fills_and_drops_delivered(self):
+        import reporter
+        count = {"n": 0}
+
+        def collect():
+            count["n"] += 1
+            return {
+                "collected_at": "2026-01-01T00:00:00.%06dZ" % count["n"],
+                "metrics": {"cpu.percent": float(count["n"])},
+            }
+
+        with mock.patch.object(reporter, "SAMPLE_INTERVAL", 0.01):
+            buf = reporter._SampleBuffer()
+            buf.start(collect)
+            time.sleep(0.06)
+            snap = buf.snapshot()
+            self.assertTrue(snap)
+            cutoff = snap[0]["collected_at"]
+            buf.drop_through(cutoff)
+            rest = buf.snapshot()
+            buf.stop()
+        self.assertTrue(all(s["collected_at"] > cutoff for s in rest))

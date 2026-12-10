@@ -222,6 +222,7 @@ def build_report(*, runtime, host, identity, adopted, console, capabilities,
     else:
         runtime_state = _state("runtime", "Runtime", "missing", "warn")
 
+    model = (identity.get("model") if isinstance(identity, dict) else "") or MODEL
     report = {
         "schema": SCHEMA,
         "collected_at": now.astimezone(timezone.utc).isoformat().replace("+00:00", "Z"),
@@ -229,7 +230,7 @@ def build_report(*, runtime, host, identity, adopted, console, capabilities,
         "instance": {
             "id": identity.get("id") or "diy-port",
             "name": identity.get("name") or identity.get("id") or "diy-port",
-            "model": MODEL,
+            "model": model,
             "version": identity.get("version") or "",
             "address": identity.get("address") or "",
             "uptime_seconds": uptime,

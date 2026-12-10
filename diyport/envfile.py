@@ -132,6 +132,15 @@ def _atomic_write(path, text):
             pass
 
 
+IDENTITY_KEYS = {
+    "AIPORT_SYSID",
+    "AIPORT_PLATFORM",
+    "AIPORT_DISCOVERY_PLATFORM",
+    "AIPORT_FW_VERSION",
+    "AIPORT_DISCOVERY_FW_VERSION",
+}
+
+
 def write(path, updates, allowed=None):
     """Apply {key: value} to path. Returns (changed keys, backup path).
 
@@ -149,7 +158,29 @@ def write(path, updates, allowed=None):
         if error:
             raise EnvError(error)
         normalized[key] = clean
+    return _apply(path, normalized)
 
+
+def write_identity(path, values):
+    """Write fixed model identity keys.
+
+    These are not operator settings, so they bypass the catalog. The caller
+    supplies only known keys with literal single-line values.
+    """
+    if not isinstance(values, dict):
+        raise EnvError("identity must be an object")
+    normalized = {}
+    for key, value in values.items():
+        if key not in IDENTITY_KEYS:
+            raise EnvError(f"unknown identity key {key}")
+        text = str(value).strip()
+        if not text or any(ord(c) < 32 for c in text):
+            raise EnvError(f"{key} must be a non-empty single line")
+        normalized[key] = text
+    return _apply(path, normalized)
+
+
+def _apply(path, normalized):
     try:
         with open(path, encoding="utf-8", errors="replace") as f:
             text = f.read()
@@ -183,7 +214,7 @@ def write(path, updates, allowed=None):
     if missing:
         if lines and lines[-1].strip():
             lines.append("\n")
-        lines.append("# Set by the diy-port web UI\n")
+        lines.append("# Set by diy-port\n")
         for key, line in missing:
             lines.append(line)
             changed.append(key)

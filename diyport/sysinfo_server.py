@@ -927,6 +927,10 @@ class Handler(BaseHTTPRequestHandler):
                 self._send_json({"error": "unknown instance"}, status=404)
                 return
             if len(parts) == 4:
+                if parts[3] == "retry":
+                    orchestrator_settings.request_retry(state_dir)
+                    self._send_json({"ok": True})
+                    return
                 if parts[3] != "clear":
                     self.send_response(404)
                     self.end_headers()

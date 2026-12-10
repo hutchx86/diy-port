@@ -91,6 +91,7 @@ def _identity(cfg, args, state_dir):
         "name": name,
         "address": address,
         "version": config.effective_fw_version(cfg["fw_version"], state_dir),
+        "model": cfg.get("platform") or payload.MODEL,
     }
 
 
@@ -132,13 +133,105 @@ OUTAGE_CLEARED = {
 }
 
 
+
+SAMPLE_INTERVAL = 5.0
+
+
+class _SampleBuffer:
+    """Readings collected independently of the report POST."""
+
+    def __init__(self, limit=480):
+        self.limit = limit
+        self.samples = []
+        self.lock = threading.Lock()
+        self.stop_event = threading.Event()
+        self.thread = None
+
+    def start(self, collect):
+        self.thread = threading.Thread(target=self._run, args=(collect,), daemon=True)
+        self.thread.start()
+
+    def _run(self, collect):
+        while not self.stop_event.wait(SAMPLE_INTERVAL):
+            try:
+                sample = collect()
+            except Exception as e:  # noqa: BLE001 - sampling must not stop reporting
+                log.warning("sample: %s", e)
+                continue
+            if not sample or not sample.get("metrics"):
+                continue
+            with self.lock:
+                self.samples.append(sample)
+                del self.samples[:-self.limit]
+
+    def snapshot(self):
+        with self.lock:
+            return list(self.samples)
+
+    def drop_through(self, collected_at):
+        with self.lock:
+            self.samples = [s for s in self.samples if s.get("collected_at", "") > collected_at]
+
+    def stop(self):
+        self.stop_event.set()
+        if self.thread is not None:
+            self.thread.join(timeout=2)
+
 class _LoopState:
     def __init__(self):
         self.backoff = 30
         self.last_error = None
+        self.samples = []
 
 
-def _report_cycle(state_dir, identity, console_host, started_epoch, loop):
+def _wait_or_wake(stop, wake, seconds, state_dir=None):
+    """Sleep for seconds, but return early when the orchestrator's retry
+    command or the local web UI's retry request arrives. Returns False when
+    the loop should stop."""
+    deadline = time.monotonic() + seconds
+    while not stop.is_set():
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return True
+        tick = min(remaining, 1.0)
+        if wake is not None:
+            if wake.wait(tick):
+                wake.clear()
+                return not stop.is_set()
+        else:
+            stop.wait(tick)
+        if state_dir is not None and _retry_requested(state_dir):
+            return not stop.is_set()
+    return False
+
+
+def _retry_requested(state_dir):
+    """Consume the local web UI's retry request, if one is pending."""
+    try:
+        os.unlink(settings.retry_path(state_dir))
+    except FileNotFoundError:
+        return False
+    except OSError as e:
+        log.warning("report: cannot consume the retry request: %s", e)
+        return True
+    return True
+
+
+def _numeric_sample(report):
+    """Keep only finite numeric readings for the backfill buffer."""
+    metrics = {}
+    for metric in report.get("metrics", []):
+        value = metric.get("value")
+        if isinstance(value, bool):
+            continue
+        if isinstance(value, (int, float)):
+            key = str(metric.get("key") or "")
+            if key:
+                metrics[key] = float(value)
+    return metrics
+
+
+def _report_cycle(state_dir, identity, console_host, started_epoch, loop, sampler=None):
     """One load/build/post round. Returns the seconds to wait before the next one.
 
     The status file is written once per cycle (SD-card friendly)."""
@@ -171,6 +264,24 @@ def _report_cycle(state_dir, identity, console_host, started_epoch, loop):
         started_epoch=started_epoch,
         outage=_outage_summary(status, attempt),
     )
+    sample = {
+        "collected_at": report["collected_at"],
+        "metrics": _numeric_sample(report),
+    }
+    if sample["metrics"]:
+        loop.samples.append(sample)
+        del loop.samples[:-480]
+    buffered = list(loop.samples)
+    if sampler is not None:
+        buffered.extend(sampler.snapshot())
+    unique = {}
+    for item in buffered:
+        at = item.get("collected_at", "")
+        if at and at < report["collected_at"] and item.get("metrics"):
+            unique[at] = item
+    merged = [unique[k] for k in sorted(unique)][-480:]
+    if merged:
+        report["samples"] = merged
     fields = {"last_attempt": attempt, "target": settings_cfg["endpoint"]}
     try:
         _, response = client.post_report(_post_cfg(settings_cfg), report)
@@ -181,11 +292,23 @@ def _report_cycle(state_dir, identity, console_host, started_epoch, loop):
     except client.RateLimited as e:
         settings.write_status(state_dir, **fields, last_status=429, last_error="rate limited")
         return e.retry_after or settings_cfg["interval"]
+    except client.IntegrationUnavailable as e:
+        wait = e.retry_after or 300
+        log.warning("report: integration not loaded; retrying in %ss", wait)
+        settings.write_status(state_dir, **fields, last_status=503,
+                              last_error="integration_not_loaded")
+        return wait
+    except client.UnknownIntegration:
+        log.warning("report: integration is not installed on the orchestrator; retrying in 3600s")
+        settings.write_status(state_dir, **fields, last_status=422,
+                              last_error="unknown_integration")
+        return 3600
     except client.Invalid as e:
+        wait = 300 if e.code == "kind_mismatch" else settings_cfg["interval"]
         log.warning("report: rejected: %s", e)
         settings.write_status(state_dir, **fields, last_status=e.status or 400,
                               last_error=str(e))
-        return settings_cfg["interval"]
+        return wait
     except Exception as e:  # noqa: BLE001 - network/TLS errors
         log.warning("report: post failed: %s", e)
         settings.write_status(state_dir, **fields, **_outage_failure_fields(status, e),
@@ -196,6 +319,9 @@ def _report_cycle(state_dir, identity, console_host, started_epoch, loop):
         return wait
 
     loop.backoff = 30
+    loop.samples.clear()
+    if sampler is not None:
+        sampler.drop_through(report["collected_at"])
     fields.update(last_success=_now(), last_status=202, last_error="",
                   camera_names=client.reported_camera_names(response))
     if status.get("outage_active"):
@@ -204,20 +330,42 @@ def _report_cycle(state_dir, identity, console_host, started_epoch, loop):
     return settings_cfg["interval"]
 
 
-def report_loop(state_dir, identity, console_host, started_epoch, stop):
+def report_loop(state_dir, identity, console_host, started_epoch, stop, wake=None):
     loop = _LoopState()
+    def collect_sample():
+        cfg, err = settings.load(state_dir)
+        if err or not cfg:
+            return None
+        runtime = read_runtime(state_dir)
+        try:
+            host = _host_metrics(state_dir)
+        except Exception as e:  # noqa: BLE001
+            log.warning("sample: host metrics unavailable: %s", e)
+            host = {}
+        report = payload.build_report(
+            runtime=runtime, host=host, identity=identity,
+            adopted=config.is_adopted(state_dir), console=console_host,
+            capabilities=[], started_epoch=started_epoch, outage=None,
+        )
+        return {"collected_at": report["collected_at"], "metrics": _numeric_sample(report)}
+    sampler = _SampleBuffer()
+    sampler.start(collect_sample)
     try:
         if settings.read_status(state_dir).get("outage_active"):
             settings.write_status(state_dir, outage_restarted=True)
     except OSError as e:
         log.warning("report: cannot update the status file: %s", e)
-    while not stop.is_set():
-        try:
-            wait = _report_cycle(state_dir, identity, console_host, started_epoch, loop)
-        except Exception:  # noqa: BLE001 - one bad cycle must not end reporting
-            log.exception("report: cycle failed")
-            wait = 30
-        stop.wait(wait)
+    try:
+        while not stop.is_set():
+            try:
+                wait = _report_cycle(state_dir, identity, console_host, started_epoch, loop, sampler)
+            except Exception:  # noqa: BLE001 - one bad cycle must not end reporting
+                log.exception("report: cycle failed")
+                wait = 30
+            if not _wait_or_wake(stop, wake, wait, state_dir):
+                return
+    finally:
+        sampler.stop()
 
 
 def main():
@@ -237,6 +385,9 @@ def main():
     console_host = config.console_host(state_dir, cfg)
     started_epoch = time.time()
     stop = threading.Event()
+    # The control loop sets this when the orchestrator queues an
+    # orchestrator.retry command; the reporter then skips its backoff.
+    wake = threading.Event()
 
     def _stop(*_):
         stop.set()
@@ -255,10 +406,10 @@ def main():
 
     threads = [
         threading.Thread(target=report_loop,
-                         args=(state_dir, identity, console_host, started_epoch, stop),
+                         args=(state_dir, identity, console_host, started_epoch, stop, wake),
                          name="orchestrator-report", daemon=True),
         threading.Thread(target=control.run_loop,
-                         args=(lambda: settings.load(state_dir), control.Runner(state_dir), stop),
+                         args=(lambda: settings.load(state_dir), control.Runner(state_dir, wake), stop),
                          name="orchestrator-control", daemon=True),
     ]
     for thread in threads:

@@ -26,10 +26,11 @@ PRIVATE_NETWORKS = (
 
 
 class OrchestratorError(Exception):
-    def __init__(self, message, status=None, retry_after=None):
+    def __init__(self, message, status=None, retry_after=None, code=""):
         super().__init__(message)
         self.status = status
         self.retry_after = retry_after
+        self.code = code or ""
 
 
 class Unauthorized(OrchestratorError):
@@ -42,6 +43,14 @@ class RateLimited(OrchestratorError):
 
 class Invalid(OrchestratorError):
     pass
+
+
+class UnknownIntegration(OrchestratorError):
+    """The orchestrator does not have this kind installed."""
+
+
+class IntegrationUnavailable(OrchestratorError):
+    """The kind is installed but not loaded on the orchestrator."""
 
 
 def ssl_context(ca_file=None):
@@ -176,22 +185,37 @@ def _retry_after(headers):
     return min(MAX_RETRY_AFTER, max(1, seconds)) if seconds > 0 else None
 
 
+def _error_code(body):
+    try:
+        decoded = json.loads((body or b"").decode("utf-8", "replace"))
+    except (ValueError, UnicodeDecodeError):
+        return ""
+    error = decoded.get("error") if isinstance(decoded, dict) else None
+    return str(error.get("code") or "") if isinstance(error, dict) else ""
+
+
 def _raise_for_status(status, body, headers=None):
     if 200 <= status < 300:
         return
     text = (body or b"").decode("utf-8", "replace")[:512]
+    code = _error_code(body)
     if 300 <= status < 400:
         location = (headers or {}).get("Location") if headers else None
         raise OrchestratorError(
             f"HTTP {status}: redirect to {location or 'another URL'} refused; "
-            "set the endpoint to the final URL", status)
+            "set the endpoint to the final URL", status, code=code)
     if status == 401:
-        raise Unauthorized("unauthorized", status)
+        raise Unauthorized("unauthorized", status, code=code)
     if status == 429:
-        raise RateLimited("rate limited", status, _retry_after(headers))
+        raise RateLimited("rate limited", status, _retry_after(headers), code=code)
+    if status == 422 and code == "unknown_integration":
+        raise UnknownIntegration(text or "unknown integration", status, code=code)
+    if status == 503 and code == "integration_not_loaded":
+        raise IntegrationUnavailable("integration not loaded", status,
+                                     _retry_after(headers), code=code)
     if status in (400, 409):
-        raise Invalid(text or "invalid request", status)
-    raise OrchestratorError(f"HTTP {status}: {text}", status)
+        raise Invalid(text or "invalid request", status, code=code)
+    raise OrchestratorError(f"HTTP {status}: {text}", status, code=code)
 
 
 def _call(req, ca_file, timeout, opener):
@@ -230,8 +254,8 @@ def post_report(cfg, payload, timeout=DEFAULT_TIMEOUT, urlopen=None):
         "Content-Type": "application/json",
         "Accept": "application/json",
     })
-    status, response, _ = _call(req, cfg.get("ca"), timeout, urlopen)
-    _raise_for_status(status, response)
+    status, response, headers = _call(req, cfg.get("ca"), timeout, urlopen)
+    _raise_for_status(status, response, headers)
     try:
         decoded = json.loads(response or b"{}")
     except (ValueError, UnicodeDecodeError):
